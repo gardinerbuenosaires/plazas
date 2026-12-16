@@ -1,10 +1,11 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
   import {
     getFirestore, collection, doc, onSnapshot,
-    setDoc, deleteDoc, addDoc, query, orderBy, limit, writeBatch, getDocs, getDocsFromServer, getDoc, where
+    setDoc, deleteDoc, addDoc, query, orderBy, limit, writeBatch, getDocs, getDocsFromServer, getDoc, where, runTransaction
   } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
   import { getAuth, signInWithEmailAndPassword, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
   import { firebaseConfig } from "./config.js";
+  import { periodoDe, debeAutoConfirmar, formacionSinConfirmar, desdeFormacion, esPlazaVieja } from "./autoconfirmar-logica.js";
 
   const app = initializeApp(firebaseConfig);
   const db  = getFirestore(app);
@@ -103,7 +104,9 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
   onSnapshot(feedbackCol, snap => { feedbackPorRotacion={}; snap.docs.forEach(d=>{ feedbackPorRotacion[d.id]=d.data().feedback||""; }); renderRotaciones(); });
   const metaSuffix = turnoValido ? "_" + turno : "";
   let ultimaRotacionNotas={};
+  let metaUltimaListo=false;   // ya llegó el estado de la última rotación (evita decidir con datos a medias)
   onSnapshot(doc(db,"meta","ultimaRotacion"+metaSuffix), snap => {
+    metaUltimaListo=true;
     if(snap.exists()){
       ultimaRotacionTs=snap.data().ts;
       ultimaRotacionNotas=snap.data().notas||{};
@@ -1846,16 +1849,20 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
     finally { confirmandoRotacion=false; }
   };
 
-  async function ejecutarConfirmarRotacion() {
+  // opc.refTs: confirma la plaza con la fecha en que se armó (para guardar una vieja sin confirmar);
+  // opc.silencioso: sin alert (confirmación automática). Sin opciones es exactamente el botón Confirmar.
+  async function ejecutarConfirmarRotacion(opc={}) {
+    const refTs=opc.refTs||null;
+    const avisar=m=>opc.silencioso?console.warn("[autoconfirmar]",m):alert(m);
     // Reconstruir historial desde las asignaciones actuales (refleja cualquier cambio manual)
     const slots=getSlots();
     const slotsLibres=slots.filter(sl=>!asignaciones[sl.slotId]);
     if(slotsLibres.length>0){
       const nombres=slotsLibres.map(sl=>sl.ssNombre||sl.sectorNombre).join(", ");
-      alert(`⛔ No se puede confirmar: hay ${slotsLibres.length} plaza${slotsLibres.length>1?"s":""} sin asignar:\n${nombres}`);
+      avisar(`⛔ No se puede confirmar: hay ${slotsLibres.length} plaza${slotsLibres.length>1?"s":""} sin asignar:\n${nombres}`);
       return;
     }
-    const ahora=Date.now();
+    const ahora=refTs||Date.now();
     const histActual=[];
     slots.forEach(sl=>{
       const asig=asignaciones[sl.slotId];
@@ -1898,9 +1905,12 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
     // y escribir la tanda nueva sin borrar la anterior es justamente lo que duplica.
     let oldSnap;
     try {
-      oldSnap = await getDocsFromServer(query(histCol, where("ts",">=",periodoInicio.getTime())));
+      // Con refTs (plaza vieja) se acota al período de esa plaza: sin tope borraría también las rotaciones posteriores.
+      oldSnap = await getDocsFromServer(refTs
+        ? query(histCol, where("ts",">=",periodoInicio.getTime()), where("ts","<",periodoInicio.getTime()+86400000))
+        : query(histCol, where("ts",">=",periodoInicio.getTime())));
     } catch(e) {
-      alert("Sin conexión: no se puede confirmar la rotación en este momento. Reintentar con señal.");
+      avisar("Sin conexión: no se puede confirmar la rotación en este momento. Reintentar con señal.");
       return;
     }
     const batch=writeBatch(db);
@@ -1944,7 +1954,54 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
     renderFeedbackStrip();
     ocultarBannerPendiente();
     renderAll();
+    return true;
   };
+
+  // Interruptor (Personal > Horarios de asistencia): apagado de fábrica. Ante cualquier duda, apagado.
+  async function autoConfirmActivo() {
+    try { const s=await getDoc(doc(db,"meta","horariosConfig")); return s.exists()&&s.data()["auto_"+turno]===true; }
+    catch(e) { return false; }
+  }
+  // Estado para decidir si hay una plaza completa sin confirmar.
+  function estadoConfirmacion() {
+    const slots=getSlots();
+    return {formacionBloqueada, ultimaRotacionId, ocupadas:Object.keys(asignaciones).length, mozosCargados:mozos.length,
+      slotsTotal:slots.length, slotsLibres:slots.filter(sl=>!asignaciones[sl.slotId]).length};
+  }
+  // Misma lógica que el botón Confirmar, pero con el mismo guard contra doble ejecución. Devuelve true si guardó.
+  async function confirmarRotacionAuto(opc) {
+    if(confirmandoRotacion) return false;
+    confirmandoRotacion=true;
+    try { return !!(await ejecutarConfirmarRotacion(opc)); }
+    finally { confirmandoRotacion=false; }
+  }
+
+  // Confirmación automática (13:00 mañana / 21:00 noche): si la plaza está completa y sin confirmar, se guarda
+  // como con el botón Confirmar; si no se puede, no hace nada. Solo mira datos locales hasta que hay algo que
+  // confirmar, y un marcador en Firebase (transacción) evita que dos dispositivos confirmen a la vez.
+  let ultimoIntentoAuto=0;
+  async function chequearAutoConfirm() {
+    try {
+      if(!turnoValido||!metaUltimaListo) return;
+      const ahora=Date.now();
+      if(!debeAutoConfirmar(estadoConfirmacion(),ahora,turno,desdeFormacion(asignaciones))) return;
+      if(ahora-ultimoIntentoAuto<10*60000) return;   // si falla, reintenta recién a los 10 min
+      ultimoIntentoAuto=ahora;
+      if(!(await autoConfirmActivo())) return;
+      const clave=periodoDe(ahora,turno).clave;
+      const refC=doc(db,"meta","autoConfirm"+metaSuffix);
+      const gano=await runTransaction(db,async tx=>{
+        const s=await tx.get(refC);
+        if(s.exists()&&s.data().clave===clave) return false;
+        tx.set(refC,{clave,ts:ahora});
+        return true;
+      });
+      if(!gano) return;
+      const ok=await confirmarRotacionAuto({silencioso:true});
+      if(!ok) await setDoc(refC,{clave:null,ts:Date.now()});   // liberar el marcador para poder reintentar
+    } catch(e) { console.warn("[autoconfirmar]",e); }
+  }
+  setInterval(chequearAutoConfirm,60000);
 
   // ===================== EDITAR FORMACION =====================
   window.editarFormacion = function() {
@@ -2033,7 +2090,21 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
         else planHorarios=null;
       }
     }catch(e){ console.warn("[horarios]",e); planHorarios=null; }
-    if(!confirm(msgLib+msgHor)) return;
+    // Plaza anterior sin confirmar: si está completa se guarda en el historial antes de limpiar (si no, se pierde).
+    let guardarAntes=false, msgGuardar="";
+    try{
+      const est=estadoConfirmacion();
+      // Solo una plaza de un período anterior (la olvidada de ayer). Si es de ahora, se está regenerando: se descarta como siempre.
+      if(metaUltimaListo&&!est.formacionBloqueada&&!est.ultimaRotacionId&&est.ocupadas>0&&esPlazaVieja(desdeFormacion(asignaciones),Date.now(),turno)&&(await autoConfirmActivo())){
+        if(formacionSinConfirmar(est)){ guardarAntes=true; msgGuardar="\n\n💾 La plaza anterior no fue confirmada: se guarda en el historial antes de limpiar."; }
+        else msgGuardar="\n\n⚠ La plaza anterior quedó incompleta y sin confirmar: no se guarda en el historial.";
+      }
+    }catch(e){ console.warn("[autoconfirmar]",e); guardarAntes=false; msgGuardar=""; }
+    if(!confirm(msgLib+msgGuardar+msgHor)) return;
+    if(guardarAntes){
+      const okG=await confirmarRotacionAuto({refTs:desdeFormacion(asignaciones)||Date.now()});
+      if(!okG){ alert("No se pudo guardar la plaza anterior en el historial. No se limpió nada."); return; }
+    }
     const batch=writeBatch(db);
     ocupadas.forEach(id=>batch.delete(doc(asigCol,id)));
     batch.set(doc(db,"meta","notas"+metaSuffix),{pesca:"",dolar:"",sugerencia:"",faltantes:"",novedades:""});

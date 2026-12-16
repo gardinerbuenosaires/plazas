@@ -101,6 +101,11 @@ async function setActivo(turno, valor) {
   await conTiempo(setDoc(doc(firestore(), "meta", "horariosConfig"), { [turno]: !!valor, actualizado: Date.now() }, { merge: true }), ESPERA_ESCRITURA_MS, "interruptor");
 }
 
+// Interruptor de la confirmación automática de la rotación (13:00 mañana / 21:00 noche). Lo lee rotaplaza.js.
+async function setAuto(turno, valor) {
+  await conTiempo(setDoc(doc(firestore(), "meta", "horariosConfig"), { ["auto_" + turno]: !!valor, actualizado: Date.now() }, { merge: true }), ESPERA_ESCRITURA_MS, "interruptor");
+}
+
 // Quita las asignaciones de los mozos que se deshabilitaron (igual que toggleMozo).
 async function liberarAsignaciones(ids) {
   const c = ctx(); if (!c || !ids.length) return 0;
@@ -152,6 +157,13 @@ async function pintarPanel() {
     if (!confirm(activo ? "¿Apagar? 'Liberar todo' vuelve a funcionar como siempre." : "¿Encender? Al usar 'Liberar todo' se propondrá la disponibilidad según los horarios, con un resumen para confirmar.")) return;
     await setActivo(turno, !activo); pintarPanel();
   }) });
+  const auto = cfg && cfg["auto_" + turno] === true;
+  const corte = turno === "manana" ? "13:00" : "21:00";
+  const btnAuto = el("button", { class: "btn " + (auto ? "btn-gold" : "btn-green"), text: auto ? "Apagar" : "Encender", onclick: () => ejecutar(async () => {
+    if (!confirm(auto ? "¿Apagar la confirmación automática?"
+      : "¿Encender? Desde las " + corte + ", si la plaza está completa y sin confirmar, se confirma sola (igual que el botón Confirmar). Si falta alguna plaza, no se confirma. Al limpiar con 'Liberar todo', una plaza anterior completa y sin confirmar se guarda antes en el historial.")) return;
+    await setAuto(turno, !auto); pintarPanel();
+  }) });
   const hs = undo ? new Date(undo.ts).toLocaleString("es-AR", { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "";
   const btnUndo = undo ? el("button", { class: "btn btn-ghost", text: "Deshacer la última aplicación (" + hs + ")", onclick: () => ejecutar(async () => {
     if (!confirm("¿Volver la disponibilidad de " + undo.cambios.length + " mozos a como estaba antes de la última aplicación (" + hs + ")?\nLos que hayas cambiado a mano después no se tocan.")) return;
@@ -163,7 +175,9 @@ async function pintarPanel() {
     el("div", { style: "font-size:12px;color:var(--text2);margin-bottom:8px", text: errLectura
       ? "No se pudo leer la configuración (sin conexión?). 'Liberar todo' funciona como siempre."
       : "Usar los horarios al limpiar (turno " + (turno === "manana" ? "mañana" : "noche") + "): " + (activo ? "ENCENDIDO" : "apagado") }),
-    el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, errLectura ? null : btnInt, btnAplicar, btnUndo), msg));
+    el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, errLectura ? null : btnInt, btnAplicar, btnUndo),
+    errLectura ? null : el("div", { style: "font-size:12px;color:var(--text2);margin:10px 0 6px", text: "Confirmación automática de la rotación a las " + corte + ": " + (auto ? "ENCENDIDA" : "apagada") }),
+    errLectura ? null : el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, btnAuto), msg));
 }
 
 window.horariosAplicar = { preparar, aplicar, deshacer, setActivo, liberarAsignaciones, pintarPanel };
