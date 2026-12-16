@@ -52,6 +52,7 @@
     <button class="tab-btn"        onclick="switchTab('rotaciones',this)">🔄 Plazas</button>
     <button class="tab-btn"        onclick="switchTab('informe',this)">📊 Estadísticas</button>
     <button class="tab-btn"        onclick="switchTab('historial',this)">📋 Historial</button>
+    <button class="tab-btn"        onclick="switchTab('horarios',this);window.cargarHorarios&&window.cargarHorarios()">🗓️ Horarios</button>
   </div>
 
   <div id="main">
@@ -277,6 +278,14 @@
       </div>
     </div>
 
+    <!-- HORARIOS (solo lectura, publicados desde el sistema de asistencia) -->
+    <div id="tab-horarios" class="tab-content">
+      <div class="section">
+        <div class="section-title"><span>🗓️ Horarios de mozos</span><span style="font-size:10px;color:var(--text3);text-transform:none;letter-spacing:0">Solo lectura · sistema de asistencia</span></div>
+        <div id="horarios-root"><div class="empty">Abrí la pestaña para cargar los horarios.</div></div>
+      </div>
+    </div>
+
     <!-- HISTORIAL -->
     <div id="tab-historial" class="tab-content">
 
@@ -401,5 +410,6 @@
 </div>
 
 <script type="module" src="rotaplaza.js"></script>
+<script type="module" src="horarios.js"></script>
 </body>
 </html>
