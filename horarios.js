@@ -7,11 +7,12 @@
 //  - Cualquier fallo se muestra dentro de la pestaña; el resto de la app no se entera.
 //  - Es un archivo aparte: si fallara, rotaplaza.js sigue funcionando igual.
 import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, doc, getDoc, collection, getDocsFromServer } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { firebaseConfig } from "./config.js";
 import {
   lunesDe, sumarDias, diasDeSemana, hoyISO, nombreDia, fechaCorta, rangoSemana,
-  presentarEstado, totalesDia, validarDoc, frescura, mensajeError
+  presentarEstado, totalesDia, validarDoc, frescura, mensajeError,
+  calcularVinculos, resumenVinculos, mozosSinEmpleado
 } from "./horarios-logica.js";
 
 const COLECCION = "horarios_asistencia";
@@ -19,6 +20,22 @@ let db = null;
 let semanaActual = null;   // lunes (ISO) de la semana que se está viendo
 let pedido = 0;            // para descartar respuestas viejas si se navega rápido
 let iniciado = false;
+let mozosApp = null;       // mozos de la app (solo lectura), para mostrar el vínculo con asistencia
+let mozosAppIntentado = false;
+
+// Lee los mozos de la app UNA vez por apertura de la pestaña (unos 40 documentos). Si falla,
+// la tabla se muestra igual, solo que sin la información de vínculo.
+async function asegurarMozosApp() {
+  if (mozosApp || mozosAppIntentado) return;
+  mozosAppIntentado = true;
+  try {
+    const snap = await getDocsFromServer(collection(firestore(), "mozos"));
+    mozosApp = snap.docs.map(d => ({ id: d.id, nombre: d.data().nombre || "", empleadoId: d.data().empleadoId ?? null }));
+  } catch (e) {
+    console.warn("Horarios: no se pudieron leer los mozos de la app", e);
+    mozosApp = null;
+  }
+}
 
 function firestore() {
   if (!db) {
@@ -63,6 +80,11 @@ function inyectarEstilos() {
   #horarios-root .h-nov{background:rgba(176,90,16,.35);color:#e8903a;font-weight:700}
   #horarios-root .h-otro{background:var(--bg3);color:var(--text2)}
   #horarios-root .h-auto{opacity:.65}
+  #horarios-root .h-vinc{font-size:9px;font-weight:400;line-height:1.3;margin-top:1px}
+  #horarios-root .h-vinc-ok{color:var(--green2)}
+  #horarios-root .h-vinc-sug{color:var(--gold2)}
+  #horarios-root .h-vinc-amb{color:#e8903a}
+  #horarios-root .h-vinc-no{color:var(--text3)}
   #horarios-root tfoot td{background:var(--bg3);color:var(--text2);font-weight:600}
   #horarios-root .h-leyenda{display:flex;gap:10px;flex-wrap:wrap;font-size:10px;color:var(--text3);margin-top:8px}
   #horarios-root .h-leyenda span.c{padding:1px 6px;border-radius:4px}`;
@@ -98,7 +120,16 @@ function armarBarra() {
 
 function ir(dias) { semanaActual = sumarDias(semanaActual, dias); cargar(); }
 
-function dibujarTabla(docSemana, lunes) {
+// Línea chica bajo el nombre: a qué mozo de la app corresponde el empleado de asistencia
+function lineaVinculo(v) {
+  if (!v) return null;
+  if (v.estado === "vinculado") return el("div", { class: "h-vinc h-vinc-ok", text: "✓ " + v.nombreApp });
+  if (v.estado === "sugerido") return el("div", { class: "h-vinc h-vinc-sug", title: "Sugerencia: todavía no está vinculado", text: "≈ " + v.nombreApp + " (sugerido)" });
+  if (v.estado === "ambiguo") return el("div", { class: "h-vinc h-vinc-amb", text: "? varios candidatos: " + v.nombreApp });
+  return el("div", { class: "h-vinc h-vinc-no", text: "sin vincular" });
+}
+
+function dibujarTabla(docSemana, lunes, vinculos) {
   const dias = diasDeSemana(lunes);
   const hoy = hoyISO();
   const cab1 = el("tr", {}, el("th", { class: "h-nombre", rowspan: "2", text: "Mozo" }));
@@ -109,7 +140,9 @@ function dibujarTabla(docSemana, lunes) {
   });
   const cuerpo = el("tbody", {});
   docSemana.mozos.forEach(m => {
-    const tr = el("tr", {}, el("td", { class: "h-nombre", text: m.nombre }));
+    const tr = el("tr", {}, el("td", { class: "h-nombre" },
+      el("div", { text: m.nombre }),
+      lineaVinculo(vinculos && vinculos.get(m.empleadoId))));
     dias.forEach(f => {
       const d = (m.dias && m.dias[f]) || {};
       ["TM", "TN"].forEach(t => {
@@ -148,9 +181,21 @@ async function cargar() {
     } else {
       const d = snapSemana.data();
       if (!validarDoc(d)) { mostrarAviso("Los datos de esta semana no tienen el formato esperado.", true); return; }
-      document.getElementById("horarios-contenido").replaceChildren(dibujarTabla(d, semanaActual));
+      await asegurarMozosApp();
+      if (miPedido !== pedido) return;
+      const vinc = mozosApp ? calcularVinculos(d.mozos, mozosApp) : null;
+      const contenido = [dibujarTabla(d, semanaActual, vinc)];
+      if (vinc) {
+        const sinEmp = mozosSinEmpleado(mozosApp, vinc);
+        if (sinEmp.length) contenido.push(el("div", { class: "h-info", text: "Mozos de la app sin empleado asociado: " + sinEmp.map(m => `"${m.nombre}"`).join(", ") }));
+      }
+      document.getElementById("horarios-contenido").replaceChildren(...contenido);
       const estadoSem = d.estadoSemana === "confirmado" ? "confirmada" : d.estadoSemana === "borrador" ? "en borrador" : "sin cargar (horario base)";
       info.textContent = `Semana ${estadoSem} · ${d.mozos.length} mozos`;
+      if (vinc) {
+        const r = resumenVinculos(vinc);
+        info.textContent += ` · Vinculados ${r.vinculado}, sugeridos ${r.sugerido}, sin vincular ${r.sin}` + (r.ambiguo ? `, ambiguos ${r.ambiguo}` : "");
+      }
     }
     // Frescura del puente: se mide por su última corrida, no por la última modificación del horario
     const est = snapEstado && snapEstado.exists() ? snapEstado.data() : null;
@@ -174,6 +219,7 @@ window.cargarHorarios = function () {
       semanaActual = lunesDe(hoyISO());
       iniciado = true;
     }
+    mozosApp = null; mozosAppIntentado = false;   // releer los mozos cada vez que se abre la pestaña
     cargar();
   } catch (e) {
     console.warn("Horarios:", e);

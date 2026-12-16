@@ -84,3 +84,54 @@ export function mensajeError(e) {
     return "Sin conexión: no se pudieron leer los horarios. La app sigue funcionando normalmente.";
   return "No se pudieron leer los horarios" + (code ? " (" + code + ")" : "") + ". La app sigue funcionando normalmente.";
 }
+
+// ── Vínculo entre empleados de asistencia y mozos de la app ───────────────────────────
+// Misma regla que usa el puente (vincular_mozos.py): todas las palabras del nombre cargado
+// en la app deben aparecer, como inicio de palabra, en el nombre completo de asistencia.
+export function normalizar(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+export function coincideNombre(tokensApp, tokensEmp) {
+  return tokensApp.length > 0 &&
+    tokensApp.every(x => tokensEmp.some(w => w === x || (x.length >= 3 && w.startsWith(x))));
+}
+
+// empleados: [{empleadoId, nombre}] (los de la semana publicada)
+// mozosApp:  [{id, nombre, empleadoId?}] (colección mozos)
+// Devuelve Map empleadoId -> { estado: "vinculado"|"sugerido"|"ambiguo"|"sin", nombreApp?, idMozo? }
+// Un mozo ya vinculado a un empleado no se propone para otro. Nada de esto escribe datos.
+export function calcularVinculos(empleados, mozosApp) {
+  const res = new Map();
+  const porEmpleado = new Map();
+  mozosApp.forEach(m => { if (m.empleadoId != null) porEmpleado.set(m.empleadoId, m); });
+  const libres = mozosApp.filter(m => m.empleadoId == null && normalizar(m.nombre).length > 0);
+  empleados.forEach(e => {
+    const ya = porEmpleado.get(e.empleadoId);
+    if (ya) { res.set(e.empleadoId, { estado: "vinculado", nombreApp: ya.nombre, idMozo: ya.id }); return; }
+    const te = normalizar(e.nombre);
+    const cand = libres.filter(m => coincideNombre(normalizar(m.nombre), te));
+    if (cand.length === 1) res.set(e.empleadoId, { estado: "sugerido", nombreApp: cand[0].nombre, idMozo: cand[0].id });
+    else if (cand.length > 1) res.set(e.empleadoId, { estado: "ambiguo", nombreApp: cand.map(c => c.nombre).join(" / ") });
+    else res.set(e.empleadoId, { estado: "sin" });
+  });
+  // El mismo mozo propuesto para dos empleados distintos no es una sugerencia confiable
+  const veces = {};
+  res.forEach(v => { if (v.estado === "sugerido") veces[v.idMozo] = (veces[v.idMozo] || 0) + 1; });
+  res.forEach((v, k) => { if (v.estado === "sugerido" && veces[v.idMozo] > 1) res.set(k, { estado: "ambiguo", nombreApp: v.nombreApp }); });
+  return res;
+}
+
+export function resumenVinculos(vinculos) {
+  const r = { vinculado: 0, sugerido: 0, ambiguo: 0, sin: 0 };
+  vinculos.forEach(v => { r[v.estado]++; });
+  return r;
+}
+
+// Mozos de la app que no quedaron asociados a ningún empleado (ni vinculados ni sugeridos)
+export function mozosSinEmpleado(mozosApp, vinculos) {
+  const usados = new Set();
+  vinculos.forEach(v => { if (v.idMozo) usados.add(v.idMozo); });
+  return mozosApp.filter(m => !usados.has(m.id));
+}
