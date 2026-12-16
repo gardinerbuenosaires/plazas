@@ -74,7 +74,32 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
   onSnapshot(query(sectoresPeonCol,orderBy("orden","asc")), snap => { sectoresPeon=snap.docs.map(d=>({id:d.id,...d.data()})); scheduleRenderAll(); });
   onSnapshot(query(sectoresCol,orderBy("orden","asc")), snap => { sectores=snap.docs.map(d=>({id:d.id,...d.data()})); scheduleRenderAll(); });
   onSnapshot(asigCol, snap => { asignaciones={}; snap.docs.forEach(d=>{asignaciones[d.id]=d.data();}); scheduleRenderAll(); });
-  onSnapshot(query(histCol,orderBy("ts","desc")), snap => { historial=snap.docs.map(d=>({id:d.id,...d.data()})); renderHistorial(); renderRotaciones(); renderInforme(); });
+  // Historial: cada documento descargado cuenta como una lectura en Firestore. Con meses de datos
+  // (7.800+ docs por turno), escuchar TODO el historial en cada apertura de la app agotó la cuota
+  // gratuita diaria (187.000 lecturas el 16/12/2026). Por eso al iniciar se lee solo una ventana de
+  // días y se amplía únicamente cuando una pantalla necesita más (ver ampliarHistorial).
+  // La rotación usa los últimos 30 días; el resto es consulta (Informe hasta 90, Historial todo).
+  const HIST_DIAS_INICIAL = 30;
+  const DIA_MS = 24*60*60*1000;
+  let histVentanaDias = HIST_DIAS_INICIAL;   // días cargados; null = todo el historial
+  let histUnsub = null;
+  function suscribirHistorial(dias) {
+    if(histUnsub) histUnsub();
+    histVentanaDias = dias;
+    // +1 día de margen sobre el corte exacto de 30 días que usa la rotación
+    const q = dias==null
+      ? query(histCol,orderBy("ts","desc"))
+      : query(histCol,where("ts",">=",Date.now()-(dias+1)*DIA_MS),orderBy("ts","desc"));
+    histUnsub = onSnapshot(q, snap => { historial=snap.docs.map(d=>({id:d.id,...d.data()})); renderHistorial(); renderRotaciones(); renderInforme(); },
+      err => console.warn("Historial:", err));
+  }
+  // dias = cantidad de días hacia atrás que hacen falta, o null para todo. Solo amplía, nunca achica.
+  window.ampliarHistorial = function(dias) {
+    if(histVentanaDias==null) return;                 // ya está todo cargado
+    if(dias!=null && dias<=histVentanaDias) return;   // la ventana actual ya alcanza
+    suscribirHistorial(dias);
+  };
+  suscribirHistorial(HIST_DIAS_INICIAL);
   onSnapshot(feedbackCol, snap => { feedbackPorRotacion={}; snap.docs.forEach(d=>{ feedbackPorRotacion[d.id]=d.data().feedback||""; }); renderRotaciones(); });
   const metaSuffix = turnoValido ? "_" + turno : "";
   let ultimaRotacionNotas={};
@@ -1093,7 +1118,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
   window.cambiarInformeParams = function() {
     const selR=document.getElementById("informe-rango");
     if(selR){ const r=parseInt(selR.value,10); if(INFORME_RANGOS.includes(r)) informeRango=r; }
-    guardarInformePrefs(); renderInforme();
+    guardarInformePrefs(); window.ampliarHistorial(informeRango); renderInforme();
   };
 
   // Chips multiselección: tocar un tipo lo agrega o lo saca del filtro
@@ -1281,6 +1306,9 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
     document.getElementById("rot-prev").style.opacity=rotPaginaActual===0?".3":"1";
     document.getElementById("rot-next").disabled=rotPaginaActual>=rotacionesAgrupadas.length-1;
     document.getElementById("rot-next").style.opacity=rotPaginaActual>=rotacionesAgrupadas.length-1?".3":"1";
+    // Solo se cargan los últimos días: ofrecer traer las anteriores a pedido
+    const botonMas=document.getElementById("rot-mas");
+    if(botonMas) botonMas.style.display=histVentanaDias==null?"none":"";
 
     // Renderizar solo la rotación actual
     const rot=rotacionesAgrupadas[rotPaginaActual];
@@ -2831,6 +2859,9 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
     el.classList.add("active");
     // Estadísticas necesita más ancho que el resto: la tabla crece con los sectores
     document.body.classList.toggle("tab-ancho", id==="informe");
+    // Las pantallas de consulta necesitan más historial que la operación diaria
+    if(id==="informe") window.ampliarHistorial(informeRango);
+    else if(id==="historial") window.ampliarHistorial(null);   // los contadores acumulados usan todo
   };
 
   document.getElementById("nuevo-mozo").addEventListener("keydown",  e=>e.key==="Enter"&&window.agregarMozo());
