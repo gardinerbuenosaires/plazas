@@ -62,9 +62,9 @@ export function validarDoc(doc) {
   return doc.mozos.every(m => m && typeof m.nombre === "string" && m.dias && typeof m.dias === "object");
 }
 
-// Texto "hace X" y bandera de dato viejo. El puente corre a las 10 y a las 17 (el hueco más largo es de 17 h);
+// Texto "hace X" y bandera de dato viejo. El puente corre cada 10 min de 10 a 22 (el hueco más largo es nocturno, de 12 h);
 // si pasaron más de `umbralHoras` sin correr, probablemente la PC está apagada o falló.
-export function frescura(ms, ahoraMs = Date.now(), umbralHoras = 20) {
+export function frescura(ms, ahoraMs = Date.now(), umbralHoras = 13) {
   if (!ms) return { texto: "sin registro", viejo: true };
   const min = Math.max(0, Math.round((ahoraMs - ms) / 60000));
   let texto;
