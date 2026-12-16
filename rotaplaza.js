@@ -2016,18 +2016,33 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
     if(formacionBloqueada) return;
     await deleteDoc(doc(asigCol,slotId));
   };
+  // Contexto para horarios-aplicar.js (archivo aparte): qué turno es, los mozos y cómo liberar una asignación.
+  window.horariosCtx = () => ({ turno: turnoValido?turno:null, mozos, asignaciones, borrarAsig: slotId=>deleteDoc(doc(asigCol,slotId)) });
   window.liberarTodo = async function() {
     const ocupadas=Object.keys(asignaciones);
     if(ocupadas.length===0&&!formacionBloqueada) return;
     const msgLib=ocupadas.length>0
       ?`¿Liberar los ${ocupadas.length} slot${ocupadas.length>1?"s":""} asignados (mozos, barra y peones)?`
       :"No hay slots asignados, pero la formación sigue bloqueada. ¿Desbloquear para generar una nueva plaza?";
-    if(!confirm(msgLib)) return;
+    // Horarios de asistencia (opcional): solo propone si el interruptor está encendido. Cualquier fallo → sigue como siempre.
+    let planHorarios=null, msgHor="";
+    try{
+      if(window.horariosAplicar){
+        planHorarios=await window.horariosAplicar.preparar({turno,mozos});
+        if(planHorarios&&(planHorarios.habilitar.length||planHorarios.deshabilitar.length)) msgHor="\n\n"+planHorarios.texto+"\n\n(Se aplican al confirmar. Podés deshacerlo desde Personal.)";
+        else planHorarios=null;
+      }
+    }catch(e){ console.warn("[horarios]",e); planHorarios=null; }
+    if(!confirm(msgLib+msgHor)) return;
     const batch=writeBatch(db);
     ocupadas.forEach(id=>batch.delete(doc(asigCol,id)));
     batch.set(doc(db,"meta","notas"+metaSuffix),{pesca:"",dolar:"",sugerencia:"",faltantes:"",novedades:""});
     batch.set(doc(db,"meta","ultimaRotacion"+metaSuffix),{ts:Date.now(),notas:{},rotacionId:null,editableHasta:null});
     await batch.commit();
+    if(planHorarios){
+      try{ await window.horariosAplicar.aplicar(planHorarios); window.horariosAplicar.pintarPanel(); }
+      catch(e){ console.warn("[horarios]",e); alert("No se pudieron aplicar los horarios. Los mozos quedaron como estaban."); }
+    }
     notas={pesca:"",dolar:"",sugerencia:"",faltantes:"",novedades:""};
     const np=document.getElementById("nota-pesca"); if(np) np.value="";
     const nd=document.getElementById("nota-dolar"); if(nd) nd.value="";

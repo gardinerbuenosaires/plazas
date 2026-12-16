@@ -169,3 +169,69 @@ export function verificarLote(lista, mozosApp) {
   }
   return { ok: true };
 }
+
+// ── Etapa 2: sugerir disponibilidad según el horario (puro, sin red) ──────────────────────────
+// Día operativo: el turno noche corre de 17:00 a 02:00, así que entre 00:00 y 01:59 todavía
+// pertenece al día anterior (misma regla que fueraDeHorario() y el informe de rotaplaza.js).
+export function diaOperativo(ahora = new Date(), turno) {
+  const hoy = hoyISO(ahora);
+  return turno === "noche" && ahora.getHours() < 2 ? sumarDias(hoy, -1) : hoy;
+}
+
+// Disponibilidad actual de un mozo para un turno (mismo criterio que isDisp de rotaplaza.js).
+export function dispActual(m, turno) {
+  const k = "disponible_" + turno;
+  return k in m ? !!m[k] : !!m.disponible;
+}
+
+const ESTADO_TXT = { F: "franco", FD: "franco", V: "vacaciones", ILT: "licencia", E: "novedad", S: "novedad", LSG: "licencia", L: "licencia" };
+
+// Compara el horario publicado de un día con la disponibilidad actual y arma el plan.
+// NUNCA toca a un mozo sin vincular o sin dato para ese día: esos quedan como están.
+export function planificarDisponibilidad(doc, fecha, turno, mozosApp) {
+  const plan = { fecha, turno, habilitar: [], deshabilitar: [], sinCambio: 0, sinVincular: [], sinDato: [], automaticos: 0 };
+  if (!validarDoc(doc) || doc.mozos.length < 3) return null;      // dato dudoso: no se propone nada
+  const porEmp = new Map(doc.mozos.map(x => [x.empleadoId, x]));
+  const col = turno === "manana" ? "TM" : "TN";
+  for (const m of mozosApp) {
+    if (typeof m.empleadoId !== "number") { plan.sinVincular.push(m.nombre); continue; }
+    const d = porEmp.get(m.empleadoId)?.dias?.[fecha];
+    const est = d ? d[col] : null;
+    if (est == null || est === "") { plan.sinDato.push(m.nombre); continue; }
+    const quiere = trabaja(est);
+    const antes = dispActual(m, turno);
+    if (quiere === antes) { plan.sinCambio++; continue; }
+    if (d.auto) plan.automaticos++;     // solo se cuentan los que efectivamente cambian
+    const item = { id: m.id, nombre: m.nombre, antes, despues: quiere, est: ESTADO_TXT[est] || (est === "-" ? "no trabaja este turno" : String(est)) };
+    (quiere ? plan.habilitar : plan.deshabilitar).push(item);
+  }
+  return plan;
+}
+
+// Texto para el aviso de confirmación.
+export function resumenPlan(plan, ahoraMs = Date.now(), ultimoPuenteMs = null) {
+  const T = turno => (turno === "manana" ? "mañana" : "noche");
+  const lis = a => a.map(x => x.nombre).join(", ");
+  const L = [`Horarios de asistencia · ${nombreDia(plan.fecha)} ${fechaCorta(plan.fecha)} · turno ${T(plan.turno)}`];
+  L.push(`Se habilitan ${plan.habilitar.length}` + (plan.habilitar.length ? `: ${lis(plan.habilitar)}` : ""));
+  L.push(`Se deshabilitan ${plan.deshabilitar.length}` + (plan.deshabilitar.length ? `: ${plan.deshabilitar.map(x => `${x.nombre} (${x.est})`).join(", ")}` : ""));
+  L.push(`Sin cambio: ${plan.sinCambio}`);
+  if (plan.sinDato.length) L.push(`Sin horario para hoy (quedan como están): ${plan.sinDato.length} (${lis2(plan.sinDato)})`);
+  if (plan.sinVincular.length) L.push(`Sin vincular (quedan como están): ${plan.sinVincular.length}`);
+  if (plan.automaticos) L.push(`${plan.automaticos} de estos cambios salen del horario base, no de la planilla cargada a mano.`);
+  if (ultimoPuenteMs != null) { const f = frescura(ultimoPuenteMs, ahoraMs); if (f.viejo) L.push(`⚠ Último aviso del puente: ${f.texto}.`); }
+  return L.join("\n");
+}
+function lis2(a) { return a.slice(0, 8).join(", ") + (a.length > 8 ? "…" : ""); }
+
+// Qué restaurar al deshacer: solo los mozos que siguen como los dejó la aplicación.
+export function planDeshacer(undo, mozosApp) {
+  const act = new Map(mozosApp.map(m => [m.id, m]));
+  const restaurar = [], omitidos = [];
+  for (const c of (undo && undo.cambios) || []) {
+    const m = act.get(c.id);
+    if (!m) { omitidos.push(c.id); continue; }          // el mozo ya no existe
+    if (dispActual(m, undo.turno) === c.despues) restaurar.push(c); else omitidos.push(c.id); // alguien lo cambió a mano
+  }
+  return { restaurar, omitidos };
+}
