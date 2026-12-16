@@ -139,7 +139,11 @@ async function pintarPanel() {
   const btnAplicar = el("button", { class: "btn btn-gold", text: "Aplicar horarios de hoy", onclick: () => ejecutar(async () => {
     const cc = ctx(); const plan = await preparar({ turno, mozos: cc.mozos, forzar: true });
     if (!plan.habilitar.length && !plan.deshabilitar.length) { decir("Sin cambios: la disponibilidad ya coincide con el horario.", true); return; }
-    if (!confirm(plan.texto + "\n\n¿Aplicar estos cambios?")) return;
+    // Avisar si hay mozos con plaza asignada en la plaza actual: al deshabilitarlos se les libera (como "Desactivar").
+    const asig = Object.values(cc.asignaciones || {});
+    const conPlaza = plan.deshabilitar.filter(x => asig.some(a => a.mozoId === x.id)).map(x => x.nombre);
+    const aviso = conPlaza.length ? "\n\n⚠ Estos mozos tienen plaza asignada ahora y se les va a liberar (queda vacía): " + conPlaza.join(", ") : "";
+    if (!confirm(plan.texto + aviso + "\n\n¿Aplicar estos cambios?")) return;
     const r = await aplicar(plan); const lib = await liberarAsignaciones(r.desactivados);
     decir("Aplicado: " + plan.habilitar.length + " habilitados, " + plan.deshabilitar.length + " deshabilitados" + (lib ? " (" + lib + " asignaciones liberadas)" : "") + ".", true);
     pintarPanel();
