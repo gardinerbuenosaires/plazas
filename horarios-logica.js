@@ -135,3 +135,37 @@ export function mozosSinEmpleado(mozosApp, vinculos) {
   vinculos.forEach(v => { if (v.idMozo) usados.add(v.idMozo); });
   return mozosApp.filter(m => !usados.has(m.id));
 }
+
+// ── Verificaciones previas a escribir un vínculo (puras, sin red) ───────────────────────
+// Se aplican sobre una lectura FRESCA de la colección mozos, justo antes de guardar, para no
+// pisar un cambio hecho desde otro dispositivo.
+export function verificarVincular(mozosApp, idMozo, emp) {
+  const m = mozosApp.find(x => x.id === idMozo);
+  if (!m) return { ok: false, motivo: "El mozo ya no existe en la app." };
+  if (m.empleadoId != null && m.empleadoId !== emp.empleadoId)
+    return { ok: false, motivo: `"${m.nombre}" ya está vinculado a otro empleado.` };
+  const otro = mozosApp.find(x => x.empleadoId === emp.empleadoId && x.id !== idMozo);
+  if (otro) return { ok: false, motivo: `"${emp.nombre}" ya está vinculado al mozo "${otro.nombre}".` };
+  return { ok: true, mozo: m, yaEstaba: m.empleadoId === emp.empleadoId };
+}
+
+export function verificarDesvincular(mozosApp, idMozo, emp) {
+  const m = mozosApp.find(x => x.id === idMozo);
+  if (!m) return { ok: false, motivo: "El mozo ya no existe en la app." };
+  if (m.empleadoId !== emp.empleadoId)
+    return { ok: false, motivo: `"${m.nombre}" ya no está vinculado a ese empleado.` };
+  return { ok: true, mozo: m };
+}
+
+// lista: [{ emp: {empleadoId, nombre}, idMozo }]. Todo o nada: si una falla, no se escribe ninguna.
+export function verificarLote(lista, mozosApp) {
+  const mozos = new Set(), emps = new Set();
+  for (const it of lista) {
+    if (mozos.has(it.idMozo) || emps.has(it.emp.empleadoId))
+      return { ok: false, motivo: "La lista repite un mozo o un empleado." };
+    mozos.add(it.idMozo); emps.add(it.emp.empleadoId);
+    const r = verificarVincular(mozosApp, it.idMozo, it.emp);
+    if (!r.ok) return r;
+  }
+  return { ok: true };
+}
