@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
   import {
-    getFirestore, collection, doc, onSnapshot,
+    initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, onSnapshot,
     setDoc, deleteDoc, addDoc, query, orderBy, limit, writeBatch, getDocs, getDocsFromServer, getDoc, where, runTransaction
   } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
   import { getAuth, signInWithEmailAndPassword, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
@@ -8,7 +8,10 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
   import { periodoDe, debeAutoConfirmar, formacionSinConfirmar, desdeFormacion, esPlazaVieja } from "./autoconfirmar-logica.js";
 
   const app = initializeApp(firebaseConfig);
-  const db  = getFirestore(app);
+  // Cache persistente (IndexedDB): las reaperturas de la app releen del disco y solo se
+  // cobran los documentos que cambiaron. Ahorra lecturas del plan gratis de Firestore.
+  // horarios.js y horarios-aplicar.js piden getFirestore(app) despues y reciben esta misma instancia.
+  const db  = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
 
   const LONG_PRESS_MS = 600;
   const MAX_SS_PER_SECTOR = 12;
